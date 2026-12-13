@@ -102,6 +102,7 @@ class App(tk.Tk):
         self._loading = True
         self._log_queue: "queue.Queue[str]" = queue.Queue()
         self._tray = None
+        self._output_device: Optional[str] = None  # 上次看到的默认输出设备，变化时写日志
 
         self.title(f"{config.APP_NAME} · 整点北京时间播报")
         # self.geometry("780x700")
@@ -441,16 +442,24 @@ class App(tk.Tk):
 
         audio_box = ttk.LabelFrame(frame, text="系统音量处理（静音也能听见）", padding=10)
         audio_box.pack(fill="x", pady=(12, 0))
+        # 播报走系统默认播放设备，这里直接显示当前设备，避免"有声音但听不到"
+        self.volume_label = ttk.Label(audio_box, text="", foreground="#666", wraplength=560,
+                                      justify="left")
+        self.volume_label.grid(row=0, column=0, columnspan=3, sticky="w")
+        # 默认设备是显示器/电视引出的音频时给出的排查提示，平时为空
+        self.output_hint = ttk.Label(audio_box, text="", foreground="#b35c00", wraplength=560,
+                                     justify="left", font=("Microsoft YaHei UI", 9))
+        self.output_hint.grid(row=1, column=0, columnspan=3, sticky="w")
         ttk.Checkbutton(audio_box, text="静音或音量过低时自动调高系统音量",
-                        variable=self.v_boost).grid(row=0, column=0, columnspan=2, sticky="w")
-        self._scale_row(audio_box, "播报时音量", self.v_boost_volume, 1, 100, 1)
+                        variable=self.v_boost).grid(row=2, column=0, columnspan=3, sticky="w",
+                                                    pady=(8, 0))
+        self._scale_row(audio_box, "播报时音量", self.v_boost_volume, 1, 100, 3)
         ttk.Checkbutton(audio_box, text="播报结束后还原原音量与静音状态",
-                        variable=self.v_restore).grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+                        variable=self.v_restore).grid(row=4, column=0, columnspan=3, sticky="w",
+                                                      pady=(6, 0))
         ttk.Checkbutton(audio_box, text="播报前先播放提示音「叮-咚」（避免突然出声）",
-                        variable=self.v_chime).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
-
-        self.volume_label = ttk.Label(frame, text="", foreground="#666")
-        self.volume_label.pack(anchor="w", pady=(10, 0))
+                        variable=self.v_chime).grid(row=5, column=0, columnspan=3, sticky="w",
+                                                    pady=(6, 0))
         return frame
 
     def _tab_text(self, notebook) -> ttk.Frame:
@@ -603,12 +612,30 @@ class App(tk.Tk):
             self.stop_button.configure(state="normal" if enabled else "disabled")
 
     def _update_volume_state(self) -> None:
-        level, muted = volume.get_state()
-        if level is None:
-            self.volume_label.configure(text="当前系统音量：无法读取")
+        name, level, muted = volume.describe()
+        if name is None or level is None:
+            self.volume_label.configure(text="当前输出设备：无法读取")
+            self._show_output_hint("")
+            return
+        state = "已静音" if muted else f"{level}%"
+        display_audio = volume.is_display_audio(name)
+        # 显示器音频的设备名带一长串驱动后缀，缩成「型号（显示器音频）」更好读
+        shown = f"{name.split('(')[0].strip() or name}（显示器音频）" if display_audio else name
+        self.volume_label.configure(text=f"当前输出设备：{shown}　主音量：{state}")
+        hint = ("注意：这类设备由显示器或电视引出，通常没有扬声器。"
+                "听不到播报时，请在 Windows 声音设置里换成扬声器或耳机。")
+        self._show_output_hint(hint if display_audio else "")
+        if name != self._output_device:
+            self._output_device = name
+            self.log(f"输出设备：{name}")
+
+    def _show_output_hint(self, text: str) -> None:
+        """空文案时收起整行，避免留下空档。"""
+        if text:
+            self.output_hint.configure(text=text)
+            self.output_hint.grid()
         else:
-            state = "已静音" if muted else f"{level}%"
-            self.volume_label.configure(text=f"当前系统主音量：{state}")
+            self.output_hint.grid_remove()
 
     def refresh_controls(self) -> None:
         """按当前模式启用/禁用相关控件。"""
