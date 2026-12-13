@@ -7,13 +7,15 @@ import queue
 import subprocess
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 import webbrowser
 from tkinter import messagebox, ttk
 from typing import Any, Dict, List, Optional
 
-from . import autostart, config, timeutil, volume
+from . import autostart, config, dpi, timeutil, volume
 from . import APP_NAME, APP_REPO_URL, APP_TITLE, APP_VERSION
 from .config import MODE_CUSTOM, MODE_HOURLY, MODE_HOURLY_HALF
+from .dpi import px
 from .icon import icon_path
 from .scheduler import parse_hhmm, time_text
 
@@ -26,6 +28,9 @@ WEEKDAY_CN = ["一", "二", "三", "四", "五", "六", "日"]
 FONT_NORMAL = ("Microsoft YaHei UI", 10)
 FONT_BOLD = ("Microsoft YaHei UI", 10, "bold")
 FONT_CLOCK = ("Microsoft YaHei UI", 26, "bold")
+# 设计稿尺寸（96 DPI 下的像素），窗口与最小尺寸都由此换算
+WINDOW_SIZE = (780, 700)
+MIN_SIZE = (680, 520)
 
 
 class _ScrollPage(ttk.Frame):
@@ -95,7 +100,9 @@ class App(tk.Tk):
             style.theme_use("vista")
         except tk.TclError:
             pass
-        style.configure("Master.TCheckbutton", font=FONT_BOLD)
+        # 样式里的字体必须是具名字体：DPI 变化时只有具名字体会被 Tk 重新量尺寸
+        self._bold_font = tkfont.Font(self, family=FONT_BOLD[0], size=FONT_BOLD[1], weight="bold")
+        style.configure("Master.TCheckbutton", font=self._bold_font)
         self.cfg = cfg
         self.announcer = announcer
         self.scheduler = scheduler
@@ -107,9 +114,8 @@ class App(tk.Tk):
         self._output_device: Optional[str] = None  # 上次看到的默认输出设备，变化时写日志
 
         self.title(f"{config.APP_NAME} · 整点北京时间播报")
-        # self.geometry("780x700")
-        self._center_window(780, 700)
-        self.minsize(680, 520)
+        self._center_window(px(WINDOW_SIZE[0]), px(WINDOW_SIZE[1]))
+        self.minsize(px(MIN_SIZE[0]), px(MIN_SIZE[1]))
         self._apply_icon()
 
         self._init_vars()
@@ -137,6 +143,9 @@ class App(tk.Tk):
             else:
                 self.deiconify()
 
+        # 界面建好后接管 DPI：记下设计稿尺寸，之后换到缩放不同的显示器时原地重排
+        dpi.install(self, WINDOW_SIZE, MIN_SIZE)
+
         # 等主窗口显示后再检查启动项，避免弹窗出现在窗口之前
         self.after(300, self._check_autostart)
 
@@ -152,7 +161,7 @@ class App(tk.Tk):
 
     def _center_window(self, width: int, height: int) -> None:
         """按主显示器工作区把窗口摆到屏幕正中，而不是默认的左上角。"""
-        work_h = self.winfo_screenheight() - 80  # 粗略扣除任务栏
+        work_h = self.winfo_screenheight() - px(80)  # 粗略扣除任务栏
         x = max((self.winfo_screenwidth() - width) // 2, 0)
         y = max((work_h - height) // 2, 0)
         self.geometry(f"{width}x{height}+{x}+{y}")
@@ -281,22 +290,22 @@ class App(tk.Tk):
     # ---------------- 界面构建 ----------------
 
     def _build_header(self) -> None:
-        header = ttk.Frame(self, padding=(16, 12, 16, 6))
+        header = ttk.Frame(self, padding=(px(16), px(12), px(16), px(6)))
         header.pack(fill="x")
 
         self.clock_label = ttk.Label(header, text="--:--:--", font=FONT_CLOCK)
         self.clock_label.grid(row=0, column=0, rowspan=2, sticky="w")
 
         info = ttk.Frame(header)
-        info.grid(row=0, column=1, rowspan=2, sticky="new", padx=(20, 0))
+        info.grid(row=0, column=1, rowspan=2, sticky="new", padx=(px(20), 0))
         # 信息列可伸缩：窗口变窄时文字自动换行，而不是把右侧操作区挤没
         header.columnconfigure(1, weight=1)
-        self.date_label = ttk.Label(info, text="", font=FONT_NORMAL, justify="left", wraplength=440)
+        self.date_label = ttk.Label(info, text="", font=FONT_NORMAL, justify="left", wraplength=px(440))
         self.date_label.pack(anchor="w")
-        self.next_label = ttk.Label(info, text="", font=FONT_NORMAL, justify="left", wraplength=440)
-        self.next_label.pack(anchor="w", pady=(4, 0))
+        self.next_label = ttk.Label(info, text="", font=FONT_NORMAL, justify="left", wraplength=px(440))
+        self.next_label.pack(anchor="w", pady=(px(4), 0))
         self.state_label = ttk.Label(info, text="", font=FONT_NORMAL, foreground="#0078d4",
-                                     justify="left", wraplength=440)
+                                     justify="left", wraplength=px(440))
         self.state_label.pack(anchor="w")
 
         # 操作区纵向排两行，避免窗口不够宽时按钮和输入框被挤出可视范围
@@ -308,7 +317,7 @@ class App(tk.Tk):
         ttk.Button(btns, text="立即播报", command=self.speak_now).pack(fill="x")
         # 仅在播报进行中可用，其余时间置灰
         self.stop_button = ttk.Button(btns, text="停止", command=self.stop_speaking, state="disabled")
-        self.stop_button.pack(fill="x", pady=(6, 0))
+        self.stop_button.pack(fill="x", pady=(px(6), 0))
         self._stop_enabled = False
 
         # 按实际需要给操作列保底宽度，保证窄窗口下按钮完整可见
@@ -317,14 +326,14 @@ class App(tk.Tk):
 
         # 时钟偏差与总开关并排一行，省下的纵向空间留给标签页内容
         self.offset_label = ttk.Label(header, text="", font=("Microsoft YaHei UI", 8), foreground="#888")
-        self.offset_label.grid(row=2, column=0, sticky="w", pady=(6, 0))
+        self.offset_label.grid(row=2, column=0, sticky="w", pady=(px(6), 0))
 
         # 全局总开关放在标题区，任何标签页下都能随手开关
         self.master_check = ttk.Checkbutton(
             header, text=self._master_text(),
             variable=self.v_master, style="Master.TCheckbutton",
         )
-        self.master_check.grid(row=2, column=1, columnspan=2, sticky="w", padx=(16, 0), pady=(6, 0))
+        self.master_check.grid(row=2, column=1, columnspan=2, sticky="w", padx=(px(16), 0), pady=(px(6), 0))
 
     def _master_text(self) -> str:
         """总开关文案随状态变化，关闭时说明影响范围。"""
@@ -333,7 +342,7 @@ class App(tk.Tk):
         return "全局提醒总开关（已关闭，整点报时与番茄钟均不提醒）"
 
     def _build_tabs(self) -> None:
-        notebook = ttk.Notebook(self, padding=(12, 4))
+        notebook = ttk.Notebook(self, padding=(px(12), px(4)))
         notebook.pack(fill="both", expand=True)
 
         self.tabs = []
@@ -351,25 +360,25 @@ class App(tk.Tk):
             notebook.add(page, text=title)
 
     def _tab_time(self, notebook) -> ttk.Frame:
-        frame = ttk.Frame(notebook, padding=12)
+        frame = ttk.Frame(notebook, padding=px(12))
         ttk.Checkbutton(
             frame, text="启用定时播报（关闭后不再报时）",
             variable=self.v_enabled,
         ).pack(anchor="w")
 
-        mode_box = ttk.LabelFrame(frame, text="报时模式", padding=10)
-        mode_box.pack(fill="x", pady=(10, 0))
+        mode_box = ttk.LabelFrame(frame, text="报时模式", padding=px(10))
+        mode_box.pack(fill="x", pady=(px(10), 0))
 
         for text, value in (
             ("整点报时（如 8:00、9:00）", MODE_HOURLY),
             ("整点 + 半点报时（如 8:00、8:30）", MODE_HOURLY_HALF),
             ("自定义时刻（每天固定几个时间点）", MODE_CUSTOM),
         ):
-            ttk.Radiobutton(mode_box, text=text, value=value, variable=self.v_mode).pack(anchor="w", pady=2)
+            ttk.Radiobutton(mode_box, text=text, value=value, variable=self.v_mode).pack(anchor="w", pady=px(2))
 
         # 时段设置板块：与下方的「自定义时刻」并列，仅整点/半点模式生效
-        self.range_frame = ttk.LabelFrame(frame, text="时段设置（整点/半点模式生效）", padding=10)
-        self.range_frame.pack(fill="x", pady=(10, 0))
+        self.range_frame = ttk.LabelFrame(frame, text="时段设置（整点/半点模式生效）", padding=px(10))
+        self.range_frame.pack(fill="x", pady=(px(10), 0))
         self.all_day_check = ttk.Checkbutton(
             self.range_frame, text="全天生效（不限制时段，0-23 点整点/半点均播报）",
             variable=self.v_hour_all_day,
@@ -377,7 +386,7 @@ class App(tk.Tk):
         self.all_day_check.pack(anchor="w")
 
         range_box = ttk.Frame(self.range_frame)
-        range_box.pack(anchor="w", pady=(4, 0))
+        range_box.pack(anchor="w", pady=(px(4), 0))
         ttk.Label(range_box, text="生效时段：").pack(side="left")
         ttk.Spinbox(range_box, from_=0, to=23, width=4, textvariable=self.v_hour_start,
                     format="%02.0f").pack(side="left")
@@ -387,8 +396,8 @@ class App(tk.Tk):
         ttk.Label(range_box, text=" 点（支持跨夜，如 22 至 2）").pack(side="left")
         self.range_hint = range_box
 
-        custom_box = ttk.LabelFrame(frame, text="自定义时刻（每行一个，格式 HH:MM）", padding=10)
-        custom_box.pack(fill="both", expand=True, pady=(10, 0))
+        custom_box = ttk.LabelFrame(frame, text="自定义时刻（每行一个，格式 HH:MM）", padding=px(10))
+        custom_box.pack(fill="both", expand=True, pady=(px(10), 0))
         self.custom_box = tk.Text(custom_box, height=6, font=("Consolas", 11), undo=True)
         self.custom_box.pack(fill="both", expand=True)
         self.custom_box.insert("1.0", "\n".join(self.cfg.get("custom_times", [])))
@@ -397,12 +406,12 @@ class App(tk.Tk):
         return frame
 
     def _tab_pomodoro(self, notebook) -> ttk.Frame:
-        frame = ttk.Frame(notebook, padding=12)
+        frame = ttk.Frame(notebook, padding=px(12))
         ttk.Checkbutton(frame, text="启用番茄钟（与整点报时互不冲突）",
                         variable=self.v_pomo_enabled).pack(anchor="w")
 
-        box = ttk.LabelFrame(frame, text="节奏设置", padding=10)
-        box.pack(fill="x", pady=(10, 0))
+        box = ttk.LabelFrame(frame, text="节奏设置", padding=px(10))
+        box.pack(fill="x", pady=(px(10), 0))
 
         self._spin_row(box, "专注时长（分钟）", self.v_work, 1, 600, 0)
         self._spin_row(box, "休息时长（分钟）", self.v_break, 1, 120, 1)
@@ -411,61 +420,61 @@ class App(tk.Tk):
         ttk.Label(
             frame,
             text="说明：程序启动后即进入第一个专注周期，专注结束播报休息提示，休息结束播报下一轮专注提示。",
-            foreground="#666", wraplength=550, justify="left",
-        ).pack(anchor="w", pady=(12, 0))
+            foreground="#666", wraplength=px(550), justify="left",
+        ).pack(anchor="w", pady=(px(12), 0))
         return frame
 
     @staticmethod
     def _spin_row(parent, label: str, var: tk.IntVar, low: int, high: int, row: int) -> None:
-        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=4)
-        ttk.Spinbox(parent, from_=low, to=high, width=6, textvariable=var).grid(row=row, column=1, sticky="w", padx=8)
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=px(4))
+        ttk.Spinbox(parent, from_=low, to=high, width=6, textvariable=var).grid(row=row, column=1, sticky="w", padx=px(8))
         parent.columnconfigure(2, weight=1)
 
     def _tab_voice(self, notebook) -> ttk.Frame:
-        frame = ttk.Frame(notebook, padding=12)
+        frame = ttk.Frame(notebook, padding=px(12))
 
-        box = ttk.LabelFrame(frame, text="语音", padding=10)
+        box = ttk.LabelFrame(frame, text="语音", padding=px(10))
         box.pack(fill="x")
         ttk.Label(box, text="发音人：").grid(row=0, column=0, sticky="w")
         self.voice_combo = ttk.Combobox(box, textvariable=self.v_voice, width=32, state="readonly")
-        self.voice_combo.grid(row=0, column=1, sticky="ew", padx=6)
+        self.voice_combo.grid(row=0, column=1, sticky="ew", padx=px(6))
         box.columnconfigure(1, weight=1)
         ttk.Button(box, text="刷新列表", command=self.refresh_voices).grid(row=0, column=2)
         self._scale_row(box, "语速", self.v_rate, -10, 10, 1)
         self._scale_row(box, "语音音量", self.v_volume, 0, 100, 2)
 
-        ttk.Separator(box, orient="horizontal").grid(row=3, column=0, columnspan=3, sticky="ew", pady=(10, 6))
+        ttk.Separator(box, orient="horizontal").grid(row=3, column=0, columnspan=3, sticky="ew", pady=(px(10), px(6)))
         test_row = ttk.Frame(box)
         test_row.grid(row=4, column=0, columnspan=3, sticky="ew")
         test_row.columnconfigure(1, weight=1)
         ttk.Label(test_row, text="试听文本：").grid(row=0, column=0, sticky="w")
-        ttk.Entry(test_row, textvariable=self.v_test_text).grid(row=0, column=1, sticky="ew", padx=8)
+        ttk.Entry(test_row, textvariable=self.v_test_text).grid(row=0, column=1, sticky="ew", padx=px(8))
         ttk.Button(test_row, text="试听", command=self.speak_test).grid(row=0, column=2)
 
-        audio_box = ttk.LabelFrame(frame, text="系统音量处理（静音也能听见）", padding=10)
-        audio_box.pack(fill="x", pady=(12, 0))
+        audio_box = ttk.LabelFrame(frame, text="系统音量处理（静音也能听见）", padding=px(10))
+        audio_box.pack(fill="x", pady=(px(12), 0))
         # 播报走系统默认播放设备，这里直接显示当前设备，避免"有声音但听不到"
-        self.volume_label = ttk.Label(audio_box, text="", foreground="#666", wraplength=560,
+        self.volume_label = ttk.Label(audio_box, text="", foreground="#666", wraplength=px(560),
                                       justify="left")
         self.volume_label.grid(row=0, column=0, columnspan=3, sticky="w")
         # 默认设备是显示器/电视引出的音频时给出的排查提示，平时为空
-        self.output_hint = ttk.Label(audio_box, text="", foreground="#b35c00", wraplength=560,
+        self.output_hint = ttk.Label(audio_box, text="", foreground="#b35c00", wraplength=px(560),
                                      justify="left", font=("Microsoft YaHei UI", 9))
         self.output_hint.grid(row=1, column=0, columnspan=3, sticky="w")
         ttk.Checkbutton(audio_box, text="静音或音量过低时自动调高系统音量",
                         variable=self.v_boost).grid(row=2, column=0, columnspan=3, sticky="w",
-                                                    pady=(8, 0))
+                                                    pady=(px(8), 0))
         self._scale_row(audio_box, "播报时音量", self.v_boost_volume, 1, 100, 3)
         ttk.Checkbutton(audio_box, text="播报结束后还原原音量与静音状态",
                         variable=self.v_restore).grid(row=4, column=0, columnspan=3, sticky="w",
-                                                      pady=(6, 0))
+                                                      pady=(px(6), 0))
         ttk.Checkbutton(audio_box, text="播报前先播放提示音「叮-咚」（避免突然出声）",
                         variable=self.v_chime).grid(row=5, column=0, columnspan=3, sticky="w",
-                                                    pady=(6, 0))
+                                                    pady=(px(6), 0))
         return frame
 
     def _tab_text(self, notebook) -> ttk.Frame:
-        frame = ttk.Frame(notebook, padding=12)
+        frame = ttk.Frame(notebook, padding=px(12))
         entries = (
             ("整点文案", self.v_on_hour, "可用占位符 {h} 时、{H} 两位数字时"),
             ("含分钟文案", self.v_on_minute, "可用占位符 {h} {m} 中文时分、{H} {M} 数字时分"),
@@ -474,37 +483,37 @@ class App(tk.Tk):
             ("附加提醒（追加在每句之后）", self.v_suffix, "留空表示不追加，例如：该喝水了"),
         )
         for row, (label, var, hint) in enumerate(entries):
-            ttk.Label(frame, text=label).grid(row=row * 2, column=0, sticky="w", pady=(8, 0))
-            ttk.Entry(frame, textvariable=var, width=40).grid(row=row * 2, column=1, sticky="ew", padx=8, pady=(8, 0))
+            ttk.Label(frame, text=label).grid(row=row * 2, column=0, sticky="w", pady=(px(8), 0))
+            ttk.Entry(frame, textvariable=var, width=40).grid(row=row * 2, column=1, sticky="ew", padx=px(8), pady=(px(8), 0))
             if hint:
                 ttk.Label(frame, text=hint, foreground="#888",
-                          font=("Microsoft YaHei UI", 8)).grid(row=row * 2 + 1, column=1, sticky="w", padx=8)
+                          font=("Microsoft YaHei UI", 8)).grid(row=row * 2 + 1, column=1, sticky="w", padx=px(8))
         frame.columnconfigure(1, weight=1)
         return frame
 
     def _tab_about(self, notebook) -> ttk.Frame:
-        frame = ttk.Frame(notebook, padding=16)
+        frame = ttk.Frame(notebook, padding=px(16))
 
         ttk.Label(frame, text=f"{APP_TITLE}（{APP_NAME}）",
                   font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w")
         ttk.Label(frame, text=f"版本 {APP_VERSION}", font=FONT_NORMAL,
-                  foreground="#666").pack(anchor="w", pady=(6, 0))
+                  foreground="#666").pack(anchor="w", pady=(px(6), 0))
 
-        ttk.Separator(frame, orient="horizontal").pack(fill="x", pady=14)
+        ttk.Separator(frame, orient="horizontal").pack(fill="x", pady=px(14))
 
         ttk.Label(frame, text="项目主页", font=FONT_BOLD).pack(anchor="w")
         link = ttk.Label(frame, text=APP_REPO_URL, foreground="#0066cc",
                          font=("Microsoft YaHei UI", 10, "underline"), cursor="hand2")
-        link.pack(anchor="w", pady=(4, 0))
+        link.pack(anchor="w", pady=(px(4), 0))
         link.bind("<Button-1>", lambda _e: self.open_repo())
-        ttk.Button(frame, text="打开项目主页", command=self.open_repo).pack(anchor="w", pady=(10, 0))
+        ttk.Button(frame, text="打开项目主页", command=self.open_repo).pack(anchor="w", pady=(px(10), 0))
 
         ttk.Label(
             frame,
             text="按北京时间整点（或自定义时刻）语音播报当前时间，支持番茄钟提醒、\n"
                  "系统音量自动补偿、开机自启与托盘常驻。",
             justify="left", foreground="#666",
-        ).pack(anchor="w", pady=(16, 0))
+        ).pack(anchor="w", pady=(px(16), 0))
         return frame
 
     def open_repo(self) -> None:
@@ -516,7 +525,7 @@ class App(tk.Tk):
 
     def _build_bottom_bar(self) -> None:
         """底部固定条：自启选项、日志开关与配置文件路径始终可见。"""
-        bar = ttk.Frame(self, padding=(16, 6))
+        bar = ttk.Frame(self, padding=(px(16), px(6)))
         bar.pack(side="bottom", fill="x")
         self.bottom_bar = bar
 
@@ -527,20 +536,20 @@ class App(tk.Tk):
         self.start_min_check = ttk.Checkbutton(options, text="开机后最小化到托盘",
                                                variable=self.v_start_min,
                                                command=self.toggle_start_minimized)
-        self.start_min_check.pack(side="left", padx=12)
+        self.start_min_check.pack(side="left", padx=px(12))
         ttk.Checkbutton(options, text="关闭窗口时最小化到托盘", variable=self.v_tray).pack(side="left")
         ttk.Checkbutton(options, text="显示运行日志", variable=self.v_show_log,
                         command=self.toggle_log).pack(side="right")
 
         info = ttk.Frame(bar)
-        info.pack(fill="x", pady=(4, 0))
+        info.pack(fill="x", pady=(px(4), 0))
         self.status_label = ttk.Label(info, text=f"配置文件：{config.config_path()}",
                                       foreground="#888", font=("Microsoft YaHei UI", 8))
         self.status_label.pack(side="left")
         ttk.Button(info, text="打开配置文件", command=self.open_config).pack(side="right")
 
     def _build_log(self) -> None:
-        self.log_frame = ttk.LabelFrame(self, text="运行日志", padding=6)
+        self.log_frame = ttk.LabelFrame(self, text="运行日志", padding=px(6))
         self.log_box = tk.Text(self.log_frame, height=6, font=("Consolas", 9), state="disabled")
         self.log_box.pack(fill="both", expand=True)
         if self.v_show_log.get():
@@ -548,7 +557,7 @@ class App(tk.Tk):
 
     def _layout_log(self) -> None:
         # 排在底部条之后打包，日志区正好落在底部条上方，不参与标签页的伸缩
-        self.log_frame.pack(side="bottom", fill="x", after=self.bottom_bar, padx=16, pady=(0, 6))
+        self.log_frame.pack(side="bottom", fill="x", after=self.bottom_bar, padx=px(16), pady=(0, px(6)))
 
     def toggle_log(self) -> None:
         if self.v_show_log.get():
@@ -567,9 +576,9 @@ class App(tk.Tk):
 
     @staticmethod
     def _scale_row(parent, label: str, var: tk.IntVar, low: int, high: int, row: int) -> None:
-        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=(8, 0))
-        tk.Scale(parent, from_=low, to=high, orient="horizontal", variable=var, length=260,
-                 showvalue=True, resolution=1).grid(row=row, column=1, sticky="w", padx=6)
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=(px(8), 0))
+        tk.Scale(parent, from_=low, to=high, orient="horizontal", variable=var, length=px(260),
+                 showvalue=True, resolution=1).grid(row=row, column=1, sticky="w", padx=px(6))
         parent.columnconfigure(2, weight=1)
 
     # ---------------- 定时刷新与交互 ----------------
@@ -584,6 +593,9 @@ class App(tk.Tk):
         self._update_next(now)
         self._update_stop_state()
         self._update_volume_state()
+        # 窗口被拖到缩放不同的显示器上时，按新比例把界面重排一遍
+        if dpi.check(self):
+            self.log(f"显示器缩放变化，界面已按 {round(dpi.factor() * 100)}% 重排")
         self._tick_timer = self.after(500, self._tick_clock)
 
     def _update_next(self, now) -> None:
@@ -775,16 +787,16 @@ class App(tk.Tk):
             f"当前程序：{autostart.launch_command(autostart.is_minimized())}\n\n"
             "是否将启动项更新为指向当前程序？"
         )
-        ttk.Label(dialog, text=text, justify="left", wraplength=560).pack(padx=16, pady=(16, 12))
+        ttk.Label(dialog, text=text, justify="left", wraplength=px(560)).pack(padx=px(16), pady=(px(16), px(12)))
 
         def choose(value: str) -> None:
             choice["value"] = value
             dialog.destroy()
 
         buttons = ttk.Frame(dialog)
-        buttons.pack(padx=16, pady=(0, 14), anchor="e")
+        buttons.pack(padx=px(16), pady=(0, px(14)), anchor="e")
         for label, value in (("更新（推荐）", "update"), ("删除启动项", "delete"), ("忽略本次", "ignore")):
-            ttk.Button(buttons, text=label, command=lambda v=value: choose(v)).pack(side="left", padx=(8, 0))
+            ttk.Button(buttons, text=label, command=lambda v=value: choose(v)).pack(side="left", padx=(px(8), 0))
 
         dialog.protocol("WM_DELETE_WINDOW", lambda: choose("ignore"))
         dialog.update_idletasks()

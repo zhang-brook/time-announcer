@@ -14,7 +14,7 @@ import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import config, timeutil  # noqa: E402
+from core import config, dpi, timeutil  # noqa: E402
 from core.announcer import Announcer  # noqa: E402
 from core.scheduler import Scheduler  # noqa: E402
 from core.ui import create  # noqa: E402
@@ -38,6 +38,10 @@ def ensure_single_instance() -> bool:
 
 
 def main() -> int:
+    # 必须赶在创建任何窗口之前声明 DPI 感知，否则窗口会被系统当成 96 DPI
+    # 位图放大，标题栏清晰而客户区发虚（见 core/dpi.py）
+    dpi.enable()
+
     parser = argparse.ArgumentParser(description="北京时间整点播报器")
     parser.add_argument("--minimized", action="store_true",
                         help="静默启动（开机自启时使用），是否最小化由配置决定")
