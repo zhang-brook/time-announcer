@@ -101,6 +101,8 @@ class App(tk.Tk):
         self.scheduler = scheduler
         self._loading = True
         self._log_queue: "queue.Queue[str]" = queue.Queue()
+        # 播报线程里的失败信息（语音没声、音量没还原）直接写进运行日志
+        self.announcer.on_log = self.log
         self._tray = None
         self._output_device: Optional[str] = None  # 上次看到的默认输出设备，变化时写日志
 

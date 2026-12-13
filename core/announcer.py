@@ -13,14 +13,18 @@ from .speaker import Speaker, pick_voice_name
 class Announcer:
     """按配置播报一句话；必要时临时拉高系统音量并在结束后还原。"""
 
-    def __init__(self, on_state: Optional[Callable[[str], None]] = None) -> None:
+    def __init__(self, on_state: Optional[Callable[[str], None]] = None,
+                 on_log: Optional[Callable[[str], None]] = None) -> None:
         self._speaker = Speaker()
         self._lock = threading.Lock()
+        self._run = threading.Lock()          # 串行化整段播报，避免并发时音量快照互相覆盖
         self._cancel = threading.Event()
+        self._cancel_seq = 0                  # 排队期间被「停止」取消的判定依据
         self._voice_name: Optional[str] = None
         self._voice_cfg_name: Optional[str] = None
         self._speaking = False
         self.on_state = on_state or (lambda _msg: None)
+        self.on_log = on_log or (lambda _msg: None)
 
     @property
     def is_speaking(self) -> bool:
@@ -29,6 +33,7 @@ class Announcer:
             return self._speaking
 
     def cancel(self) -> None:
+        self._cancel_seq += 1
         self._cancel.set()
         self._speaker.cancel()
 
@@ -41,6 +46,14 @@ class Announcer:
     def announce(self, text: str, cfg: Dict[str, Any]) -> bool:
         if not text:
             return False
+        # 整段播报串行执行：后到的一次排队，避免两次 SAPI 播报叠在一起、音量快照互相覆盖
+        seq = self._cancel_seq
+        with self._run:
+            if seq != self._cancel_seq:
+                return False
+            return self._announce(text, cfg)
+
+    def _announce(self, text: str, cfg: Dict[str, Any]) -> bool:
         voice_cfg = cfg.get("voice", {})
         audio_cfg = cfg.get("audio", {})
         self._cancel.clear()
@@ -64,14 +77,18 @@ class Announcer:
                 int(voice_cfg.get("rate", 0)),
                 int(voice_cfg.get("volume", 100)),
             )
+            if not ok and not self._cancel.is_set():
+                self.on_log("语音播放失败：检查「语音与音量」页的发音人与系统输出设备")
             return ok
         finally:
             with self._lock:
                 self._speaking = False
             if snapshot is not None and audio_cfg.get("restore_after", True):
                 level, muted = snapshot
-                volume.set_volume(level)
-                volume.set_mute(muted)
+                ok_volume = volume.set_volume(level)
+                ok_mute = volume.set_mute(muted)
+                if not (ok_volume and ok_mute):
+                    self.on_log(f"音量还原失败：原本 {level}%（{'静音' if muted else '未静音'}）")
             self.on_state("待机")
 
     def _wait(self, seconds: float) -> bool:
